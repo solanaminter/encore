@@ -63,8 +63,11 @@ const THEME_PARK_EXCLUSIONS = [
   ];
 
 export function isThemeParkReplica(seed: PlaceSeed): boolean {
-    const h = tagHaystack(seed);
-    return THEME_PARK_EXCLUSIONS.some((k) => h.includes(k));
+  return hasThemeParkTags(tagHaystack(seed));
+}
+
+function hasThemeParkTags(h: string): boolean {
+  return THEME_PARK_EXCLUSIONS.some((k) => h.includes(k));
 }
 
 // A venue candidate must be a plausible live room. Without a genre filter tag
@@ -77,14 +80,16 @@ const NOT_A_ROOM = [
 const ROOM_SIGNALS = ["bar", "lounge", "club", "music", "theater", "theatre", "bistro"];
 
 export function isPlausibleLiveRoom(seed: PlaceSeed): boolean {
-  const h = tagHaystack(seed);
+  return hasPlausibleLiveRoomTags(tagHaystack(seed));
+}
+
+function hasPlausibleLiveRoomTags(h: string): boolean {
   if (!NOT_A_ROOM.some((k) => h.includes(k))) return true;
   return ROOM_SIGNALS.some((k) => h.includes(k));
 }
 // Standing-room / late-night rooms are bad picks for limited mobility or
 // moderate noise tolerance.
-function isStandingRoom(seed: PlaceSeed): boolean {
-  const h = tagHaystack(seed);
+function isStandingRoom(h: string): boolean {
   return (
     h.includes("night_club") ||
     h.includes("dance_club") ||
@@ -119,28 +124,30 @@ export function pickVenue(profile: TasteProfile, candidates: PlaceSeed[]): Venue
   const noiseModerate = profile.constraints.noise_tolerance.toLowerCase() === "moderate";
 
   const eligible = candidates.filter((c) => {
-    if (isThemeParkReplica(c)) {
+    const tags = tagHaystack(c);
+    if (hasThemeParkTags(tags)) {
             filteredOut.push({
                       name: c.name,
                       reason: "removed: theme-park / cartoon-replica attraction — not a live room",
             });
             return false;
     }
-    if (!isPlausibleLiveRoom(c)) {
+    if (!hasPlausibleLiveRoomTags(tags)) {
       filteredOut.push({
         name: c.name,
         reason: "removed: not a plausible live room (landmark / shop, not a show venue)",
       });
       return false;
     }
-    if (mobilityLimited && isStandingRoom(c)) {
+    const standingRoom = (mobilityLimited || noiseModerate) && isStandingRoom(tags);
+    if (mobilityLimited && standingRoom) {
       filteredOut.push({
         name: c.name,
         reason: `removed: standing-room/late-night room — incompatible with "${profile.constraints.mobility}"`,
       });
       return false;
     }
-    if (noiseModerate && isStandingRoom(c)) {
+    if (noiseModerate && standingRoom) {
       filteredOut.push({
         name: c.name,
         reason: "removed: high-noise room — exceeds moderate noise tolerance",

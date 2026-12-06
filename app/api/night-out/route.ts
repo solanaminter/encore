@@ -6,12 +6,14 @@
 // from the QLOO_API_KEY env var only.
 import { NextRequest, NextResponse } from "next/server";
 import { getPersona } from "@/lib/personas";
-import { getSeeds, type PlaceSeed, type PersonaSeeds } from "@/lib/seeds";
+import type { PlaceSeed, PersonaSeeds } from "@/lib/seeds";
 import { composeNightOut } from "@/lib/agent";
+import { getBundledNightOut } from "@/lib/bundled-night-out";
 
 const BASE_URL = "https://hackathon.api.qloo.com";
 const LIVE_TTL_MS = 10 * 60 * 1000;
 const liveCache = new Map<string, { at: number; seeds: PersonaSeeds }>();
+const pendingLiveSeeds = new Map<string, Promise<PersonaSeeds>>();
 
 function slimRaw(raw: any): PlaceSeed {
   return {
@@ -44,6 +46,17 @@ async function liveSeeds(personaId: string, apiKey: string): Promise<PersonaSeed
   const hit = liveCache.get(personaId);
   if (hit && Date.now() - hit.at < LIVE_TTL_MS) return hit.seeds;
 
+  const pending = pendingLiveSeeds.get(personaId);
+  if (pending) return pending;
+
+  const request = fetchLiveSeeds(personaId, apiKey).finally(() => {
+    pendingLiveSeeds.delete(personaId);
+  });
+  pendingLiveSeeds.set(personaId, request);
+  return request;
+}
+
+async function fetchLiveSeeds(personaId: string, apiKey: string): Promise<PersonaSeeds> {
   const p = getPersona(personaId);
   const venueParams: Record<string, string> = {
     "filter.location.query": p.constraints.location,
@@ -79,27 +92,29 @@ async function liveSeeds(personaId: string, apiKey: string): Promise<PersonaSeed
 export async function GET(req: NextRequest) {
   const personaId = req.nextUrl.searchParams.get("persona") ?? "margaret";
   try {
-    const profile = getPersona(personaId);
-    let seeds: PersonaSeeds = getSeeds(personaId);
-    let servedFrom: "cache" | "live" = "cache";
     let note: string | undefined;
 
     if (req.nextUrl.searchParams.get("refresh") === "live") {
+      const profile = getPersona(personaId);
       const apiKey = process.env.QLOO_API_KEY;
       if (apiKey) {
+        let seeds: PersonaSeeds | undefined;
         try {
           seeds = await liveSeeds(personaId, apiKey);
-          servedFrom = "live";
         } catch (e) {
           note = `live refresh failed (${e instanceof Error ? e.message : "unknown"}); served from cache`;
+        }
+        if (seeds) {
+          const nightOut = composeNightOut(profile, seeds.venues, seeds.dining);
+          return NextResponse.json({ ...nightOut, cached: false, servedFrom: "live" });
         }
       } else {
         note = "QLOO_API_KEY not set on the server; served from cache";
       }
     }
 
-    const nightOut = composeNightOut(profile, seeds.venues, seeds.dining);
-    return NextResponse.json({ ...nightOut, cached: servedFrom === "cache", servedFrom, note });
+    const bundled = getBundledNightOut(personaId);
+    return NextResponse.json(note ? { ...bundled, note } : bundled);
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "unknown error" },
